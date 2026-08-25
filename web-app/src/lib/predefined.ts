@@ -3,7 +3,7 @@ export const modelSettings = {
     key: 'ctx_len',
     title: 'Context Size',
     description:
-      'Size of the prompt context. Leave empty to auto-fit when --fit is on.',
+      'Size of the prompt context. Leave empty to auto-fit when --fit is on. Split across slots when the provider has Unified KV Cache set to Off.',
     controller_type: 'input',
     controller_props: {
       value: 8192,

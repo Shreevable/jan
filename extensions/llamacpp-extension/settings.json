@@ -390,7 +390,7 @@
   {
     "key": "kv_unified",
     "title": "Unified KV Cache",
-    "description": "Use a single unified KV buffer shared across all slots. Saves memory when running multiple parallel slots.",
+    "description": "Share one KV buffer across all slots. Auto and On give every slot your full Context Size. Off splits Context Size evenly across slots, so each one gets less than you set.",
     "controllerType": "dropdown",
     "controllerProps": {
       "value": "auto",
