@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ThreadMessage } from '@janhq/core'
 import { parseContextOverflow } from '@/utils/error'
+import { getRemoteContextWindow } from '@/lib/remoteContextWindows'
 import {
   getLocalPropsExtension,
   type LlamacppModelProps,
@@ -133,12 +134,20 @@ export const useTokensCount = (messages: ThreadMessage[] = []) => {
         }
       }
       const usage = getLatestServerUsage(messages)
+      const tokenCount = usage.totalTokens ?? 0
+      const maxTokens = getRemoteContextWindow(
+        getProviderByName(selectedProvider),
+        selectedModel.id
+      )
+      const percentage = maxTokens ? (tokenCount / maxTokens) * 100 : undefined
       return {
-        tokenCount: usage.totalTokens ?? 0,
+        tokenCount,
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
+        maxTokens,
+        percentage,
         loading: false,
-        isNearLimit: false,
+        isNearLimit: percentage ? percentage > 85 : false,
         fitEnabled: false,
         modelDisplayName: selectedModel.name || selectedModel.id,
       }
