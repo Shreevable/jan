@@ -84,6 +84,11 @@ import { Shimmer } from '@/components/ai-elements/shimmer'
 import { useMessageQueue } from '@/stores/message-queue-store'
 import { generateThreadTitle } from '@/lib/thread-title-summarizer'
 import { useAutoScroll } from '@/hooks/useAutoScroll'
+import { toast } from 'sonner'
+import { useGuards } from '@/hooks/useGuards'
+import GuardReviewDialog, {
+  GuardAnchor,
+} from '@/containers/dialogs/GuardReviewDialog'
 
 const CHAT_STATUS = {
   STREAMING: 'streaming',
@@ -97,6 +102,28 @@ const TITLE_REFRESH_EVERY_N_ASSISTANT_MESSAGES = 4
 function serverForTool(toolName: string): string | undefined {
   return useAppState.getState().tools.find((tool) => tool.name === toolName)
     ?.server
+}
+
+// The `/guard` command builds its candidate from the most recent tool call in
+// the thread, so it always has a concrete example to derive a pattern from.
+function findLatestToolCallAnchor(messages: UIMessage[]): GuardAnchor | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const parts = messages[i].parts ?? []
+    for (let j = parts.length - 1; j >= 0; j--) {
+      const part = parts[j] as { type: string; input?: unknown }
+      if (
+        part.type.startsWith('tool-') &&
+        part.input &&
+        typeof part.input === 'object'
+      ) {
+        return {
+          toolName: part.type.slice('tool-'.length),
+          input: part.input as Record<string, unknown>,
+        }
+      }
+    }
+  }
+  return undefined
 }
 
 // Persist the out-of-context error onto the latest user message so the banner
@@ -211,11 +238,22 @@ function ThreadDetail() {
     threadRef.current = thread
   }, [thread])
 
+  // Re-index guard files whenever the thread (or the project it belongs to)
+  // changes, so matchGuard sees this thread's global + project guards.
+  useEffect(() => {
+    useGuards.getState().loadGuards(projectId)
+  }, [threadId, projectId])
+
   // Holds the partial assistant message while the model reloads after a
   // context-limit hit, so the user sees it instead of a blank gap.
   const [pendingContinueMessage, setPendingContinueMessage] =
     useState<UIMessage | null>(null)
   const [contextLimitError, setContextLimitError] = useState<Error | null>(null)
+  // State for the `/guard` review dialog - opened from handleSubmit, never
+  // auto-populated from anywhere else.
+  const [guardDialogOpen, setGuardDialogOpen] = useState(false)
+  const [guardAnchor, setGuardAnchor] = useState<GuardAnchor | null>(null)
+  const [guardComplaint, setGuardComplaint] = useState('')
   // Per-thread so the shimmer survives navigating away and back while the
   // embedding run is still in flight.
   const processingEmbeddings = useAppState(
@@ -487,6 +525,22 @@ function ThreadDetail() {
 
           try {
             const toolName = toolCall.toolName
+
+            // Hard guards run before anything else in this loop, including the
+            // RAG/web auto-allow bypass below - a match wins over both approval
+            // and auto-allow, with no override short of deleting the guard file.
+            const guardHit = useGuards
+              .getState()
+              .matchGuard(toolName, toolCall.input)
+            if (guardHit) {
+              addToolOutput({
+                state: 'output-error',
+                tool: toolCall.toolName,
+                toolCallId: toolCall.toolCallId,
+                errorText: `Blocked by guard: ${guardHit.reason}`,
+              })
+              continue
+            }
 
             // Built-in RAG and native web tools are internal and auto-allowed.
             const approved = ragToolNames.has(toolName) ||
@@ -1214,10 +1268,27 @@ function ThreadDetail() {
       text: string,
       files?: Array<{ type: string; mediaType: string; url: string }>
     ) => {
+      // `/guard <complaint>` never reaches the model - it opens the review
+      // dialog instead, anchored on the most recent tool call in this thread.
+      const guardMatch = /^\/guard\s+(.+)/s.exec(text.trim())
+      if (guardMatch) {
+        const anchor = findLatestToolCallAnchor(chatMessages)
+        if (!anchor) {
+          toast.warning(
+            'No recent tool call in this thread to build a guard from yet.'
+          )
+          return
+        }
+        setGuardAnchor(anchor)
+        setGuardComplaint(guardMatch[1].trim())
+        setGuardDialogOpen(true)
+        return
+      }
+
       clearBannerErrors()
       await processAndSendMessage(text, files)
     },
-    [processAndSendMessage, clearBannerErrors]
+    [processAndSendMessage, clearBannerErrors, chatMessages]
   )
 
   // Versioning helpers --------------------------------------------------------
@@ -1858,6 +1929,14 @@ function ThreadDetail() {
           />
         </div>
       </div>
+
+      <GuardReviewDialog
+        open={guardDialogOpen}
+        onOpenChange={setGuardDialogOpen}
+        anchor={guardAnchor ?? { toolName: '', input: {} }}
+        complaint={guardComplaint}
+        projectId={projectId}
+      />
     </div>
   )
 }
